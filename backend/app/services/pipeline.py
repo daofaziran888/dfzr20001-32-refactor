@@ -12,40 +12,12 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from app.services import lineage, weighing
+from app.services.lineage import PROCESS_NAMES, PROCESS_ORDER
 from app.store import store
 
 
-# 制茶工序顺序（下游模块按顺序消费上游产出）
-PROCESS_ORDER = [
-    "picking",       # 鲜叶采摘
-    "withering",     # 萎凋
-    "fixing",        # 杀青
-    "rolling",       # 揉捻
-    "fermentation",  # 发酵
-    "drying",        # 干燥
-    "grading",       # 精制分级
-    "blending",      # 拼配
-    "packing",       # 包装
-    "trace_code",    # 溯源码段
-    "shipment",      # 发运交接
-]
-
-# 工序中文名称
-PROCESS_NAMES = {
-    "picking": "鲜叶采摘",
-    "withering": "萎凋",
-    "fixing": "杀青",
-    "rolling": "揉捻",
-    "fermentation": "发酵",
-    "drying": "干燥",
-    "grading": "精制分级",
-    "blending": "拼配",
-    "packing": "包装",
-    "trace_code": "溯源码段",
-    "shipment": "发运交接",
-}
-
-# 每个工序特有的含水率参考字段与损耗率字段
+# 每个工序特有的含水率参考字段与损耗率字段（保留原有公开常量）
 PROCESS_LOSS_FIELDS = {
     "picking": (None, None),
     "withering": (None, "失水率"),
@@ -78,8 +50,13 @@ class Pipeline:
 
     def advance_batch(self, current_module: str, current_entry_id: int,
                       batch_no: str, request_id: str = "",
-                      values: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
-        """将批次的工序状态推进到下一阶段。"""
+                      values: dict[str, Any] | None = None,
+                      withering_entry_id: int | None = None) -> tuple[dict[str, Any] | None, str]:
+        """将批次的工序状态推进到下一阶段。
+
+        ``withering_entry_id`` 只在"萎凋 → 杀青"时用于指定本次采用哪一筐萎凋实称；
+        同批多筐且未指定时拒绝推进，并把候选记录带回去让操作员补选。
+        """
         # 幂等检查
         if request_id:
             cached = store.check_idempotent(request_id)
@@ -116,7 +93,20 @@ class Pipeline:
         next_name = PROCESS_NAMES.get(next_module, next_module)
 
         # 计算产出：鲜叶重量（从采摘批次取）根据上游损耗逐级递减
-        lineage_weight = self._compute_current_weight(current_module, current_entry, batch_no)
+        if next_module == "fixing":
+            # 萎凋 → 杀青：投入重量同样走一致读取，和 FixingService 使用同一份来源与口径。
+            # 从某条萎凋记录推进时，这条记录本身就是操作员选定的来源；只有没有
+            # 明确来源（例如直接创建杀青）时才要求补选。
+            selected_withering = withering_entry_id
+            if selected_withering is None and current_module == "withering":
+                selected_withering = current_entry_id
+            try:
+                read = weighing.read_weighing(batch_no, selected_withering)
+            except weighing.SourceError as exc:
+                return None, exc.message
+            lineage_weight = read.input_weight
+        else:
+            lineage_weight = self._compute_current_weight(current_module, current_entry, batch_no)
         # 默认登记编号使用批次号+工序前缀
         entry_data = dict(values or {})
         if "登记编号" not in entry_data or not entry_data["登记编号"]:
@@ -144,6 +134,13 @@ class Pipeline:
         new_entry["上游重量"] = lineage_weight
         if loss_pct is not None:
             new_entry["损耗率"] = loss_pct
+        if next_module == "fixing":
+            # 把本次推进使用的萎凋与采摘来源、称重版本一并交棒给杀青记录。
+            new_entry["称重凭据"] = read.credential()
+            new_entry["称重版本"] = read.credential()["weighing_version"]
+            new_entry["称重来源"] = read.sources()
+            new_entry["上游工序"] = "withering"
+            new_entry["上游记录ID"] = read.withering_id
         next_rows.append(new_entry)
 
         # 注册血缘
@@ -165,50 +162,19 @@ class Pipeline:
 
     def _compute_current_weight(self, current_module: str, current_entry: dict[str, Any],
                                 batch_no: str) -> float:
-        """从批次血缘链中层层计算当前工序后的物料重量。"""
-        # 从采摘批次获取原始鲜叶重量
-        lineage = store.get_lineage(batch_no)
-        for node in lineage:
-            if node["module"] == "picking":
-                picking_data = node.get("data", {})
-                raw_weight = store.parse_weight(picking_data.get("鲜叶重量", 0))
-                # 从采摘后逐级扣减损耗
-                weight = raw_weight
-                for n in lineage:
-                    mod = n["module"]
-                    data = n.get("data", {})
-                    # 萎凋：失水率
-                    if mod == "withering":
-                        loss = store.parse_weight(data.get("失水率", 0)) / 100.0
-                        weight = round(weight * (1.0 - loss), 3)
-                    # 杀青：失重率
-                    if mod == "fixing":
-                        loss = store.parse_weight(data.get("失重率", 0)) / 100.0
-                        weight = round(weight * (1.0 - loss), 3)
-                    # 干燥：含水率降低
-                    if mod == "drying":
-                        moisture = store.parse_weight(data.get("含水率", 0)) / 100.0
-                        weight = round(weight * (1.0 - moisture * 0.5), 3)
-                    # 精制：碎末比例
-                    if mod == "grading":
-                        debris = store.parse_weight(data.get("碎末比例", 0)) / 100.0
-                        weight = round(weight * (1.0 - debris), 3)
-                return max(weight, 0.0)
+        """从批次血缘链中层层计算当前工序后的物料重量。
 
-        # 如无采摘记录，尝试从当前记录取鲜叶重量
-        return store.parse_weight(current_entry.get("鲜叶重量", 0))
+        取数与扣减口径统一由 :mod:`app.services.lineage` 提供，杀青上游称重和
+        工序推进不再各遍历一遍血缘。
+        """
+        return lineage.compute_lineage_weight(batch_no, current_entry)
 
     def _compute_loss_rate(self, module: str, values: dict[str, Any]) -> float | None:
         """根据工序类型计算损耗率。"""
-        if module == "withering":
-            return store.parse_weight(values.get("失水率", 0))
-        if module == "fixing":
-            return store.parse_weight(values.get("失重率", 0))
-        if module == "drying":
-            return store.parse_weight(values.get("含水率", 0))
-        if module == "grading":
-            return store.parse_weight(values.get("碎末比例", 0))
-        return None
+        field = lineage.loss_field_for(module)
+        if field is None:
+            return None
+        return store.parse_weight(values.get(field, 0))
 
     # ── 门禁校验 ──
 

@@ -263,6 +263,16 @@ class TestDefectFreezeDownstream(unittest.TestCase):
         for r in store.rows("certification"):
             r["status"] = "已确认"
             r["有效期至"] = "2027-12-31"
+        # 记录冻结前的状态，用例结束后恢复，避免污染共用种子数据。
+        self._frozen_before = dict(store._frozen)
+
+    def tearDown(self):
+        store._frozen = dict(self._frozen_before)
+        for module in store.module_names():
+            for row in store.rows(module):
+                if (module, int(row.get("id", 0))) not in self._frozen_before:
+                    row.pop("frozen", None)
+                    row.pop("freeze_reason", None)
 
     def test_defect_confirm_freezes_downstream_records(self):
         """确认不合格处置后，发现节点后的下游工序记录被冻结。"""

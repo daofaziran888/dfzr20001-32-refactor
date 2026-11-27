@@ -42,14 +42,80 @@ export async function advanceBatch(
   batchNo: string,
   currentModule: string,
   currentEntryId: number,
-  requestId?: string
+  requestId?: string,
+  witheringEntryId?: number
 ): Promise<{ ok: boolean; message: string; entry: Record<string, any> }> {
   const params = new URLSearchParams({
     current_module: currentModule,
     current_entry_id: String(currentEntryId),
   })
   if (requestId) params.set('request_id', requestId)
+  if (witheringEntryId !== undefined) params.set('withering_entry_id', String(witheringEntryId))
   return fetchJson(`${API}/${batchNo}/advance?${params.toString()}`)
+}
+
+export interface WeighingSourceRef {
+  module: string
+  entry_id: number
+  version: string
+  weight?: number
+  loss_rate?: number
+  recorded_weight?: number | null
+}
+
+export interface WeighingPreview {
+  ok: boolean
+  reason?: string
+  message: string
+  published?: boolean
+  entry_id?: number
+  batch_no?: string
+  withering_entry_id?: number
+  missing?: Record<string, any>[]
+  candidates?: Record<string, any>[]
+  preview?: {
+    batch_no: string
+    input_weight: number
+    loss_rate: number
+    output_weight: number
+    weighing_version: string
+    sources: { picking: WeighingSourceRef; withering: WeighingSourceRef }
+    credential: Record<string, any>
+  }
+}
+
+export async function previewWeighing(
+  entryId: number,
+  witheringEntryId?: number
+): Promise<WeighingPreview> {
+  const query = witheringEntryId !== undefined
+    ? `?withering_entry_id=${witheringEntryId}`
+    : ''
+  const response = await request(`/api/fixing/${entryId}/preview-weighing${query}`, {
+    method: 'POST',
+  })
+  if (!response.ok) throw new Error('称重来源读取失败')
+  return response.json()
+}
+
+export async function recordFixing(
+  entryId: number,
+  requestId: string,
+  witheringEntryId?: number
+): Promise<WeighingPreview & { entry?: Record<string, any>; credential?: Record<string, any> }> {
+  const params = new URLSearchParams({ request_id: requestId })
+  if (witheringEntryId !== undefined) params.set('withering_entry_id', String(witheringEntryId))
+  const response = await request(`/api/fixing/${entryId}/record?${params.toString()}`, {
+    method: 'POST',
+  })
+  if (!response.ok) throw new Error('杀青办理失败')
+  return response.json()
+}
+
+export async function fetchWeighingSource(entryId: number): Promise<Record<string, any>> {
+  const response = await request(`/api/fixing/${entryId}/weighing-source`)
+  if (!response.ok) throw new Error('称重来源回查失败')
+  return response.json()
 }
 
 export async function checkGate(batchNo: string): Promise<{ ok: boolean; detail: GateDetail }> {

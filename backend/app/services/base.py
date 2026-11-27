@@ -74,7 +74,8 @@ class BaseModuleService:
                         "shipment_id", "shipment_no", "upstream_module", "upstream_id",
                         "fermentation_warning", "moisture_warning", "linked_defects",
                         "audit_ref", "上游工序", "上游记录ID", "批次号", "登记编号",
-                        "序号"]
+                        "序号", "上游重量", "产出重量", "损耗率",
+                        "称重凭据", "称重版本", "称重来源"]
         for ef in extra_fields:
             if ef in values:
                 entry[ef] = values[ef]

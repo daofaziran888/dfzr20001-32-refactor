@@ -62,6 +62,49 @@
       </div>
     </div>
 
+    <!-- 杀青称重预览面板 -->
+    <div v-if="meta.key === 'fixing' && weighingPanel" class="weighing-panel" data-testid="weighing-panel">
+      <h4>杀青上游称重预览（记录 #{{ weighingEntryId }}）</h4>
+      <div v-if="weighingError" class="error-text">{{ weighingError }}</div>
+      <div v-else-if="weighingResult && !weighingResult.ok" class="error-text">
+        {{ weighingResult.message }}
+        <div v-if="weighingResult.candidates && weighingResult.candidates.length" class="withering-candidates">
+          <p>请补选本次杀青使用的萎凋实称：</p>
+          <button
+            v-for="candidate in weighingResult.candidates"
+            :key="candidate.entry_id"
+            class="btn"
+            type="button"
+            :data-testid="`pick-withering-${candidate.entry_id}`"
+            @click="pickWithering(candidate.entry_id)"
+          >
+            萎凋记录#{{ candidate.entry_id }}（{{ candidate.登记编号 || '无登记编号' }}，失水率 {{ candidate.失水率 }}）
+          </button>
+        </div>
+      </div>
+      <div v-else-if="weighingResult && weighingResult.preview" class="weighing-detail">
+        <p>{{ weighingResult.message }}</p>
+        <p>
+          采摘来源：记录#{{ weighingResult.preview.sources.picking.entry_id }}，
+          鲜叶重量 {{ weighingResult.preview.sources.picking.weight }}kg；
+          萎凋来源：记录#{{ weighingResult.preview.sources.withering.entry_id }}，
+          失水率 {{ weighingResult.preview.sources.withering.loss_rate }}%
+        </p>
+        <p>
+          投入重量 {{ weighingResult.preview.input_weight }}kg →
+          产出重量 {{ weighingResult.preview.output_weight }}kg
+          （称重版本 {{ weighingResult.preview.weighing_version }}）
+        </p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="weighingPanel = false">取消</button>
+          <button class="btn primary" data-testid="confirm-record-fixing" type="button" @click="confirmRecordFixing">
+            按此来源记录杀青
+          </button>
+        </div>
+      </div>
+      <div v-else>读取中…</div>
+    </div>
+
     <table class="data-table">
       <thead>
         <tr>
@@ -84,6 +127,15 @@
               @click="runAction(action, row)"
             >
               {{ action }}
+            </button>
+            <button
+              v-if="meta.key === 'fixing'"
+              class="link weighing-link"
+              type="button"
+              :data-testid="`preview-weighing-${row.id}`"
+              @click="openWeighing(row)"
+            >
+              预览称重
             </button>
             <button
               v-if="row['批次号']"
@@ -144,7 +196,7 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import { fetchTraceChain } from '@/api/pipeline-client'
+import { fetchTraceChain, previewWeighing, recordFixing } from '@/api/pipeline-client'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -280,6 +332,57 @@ function viewUpstream(row: EntryRow) {
   }
 }
 
+// 杀青上游称重预览
+const weighingPanel = ref(false)
+const weighingEntryId = ref(0)
+const weighingResult = ref<any>(null)
+const weighingError = ref('')
+const selectedWitheringId = ref<number | undefined>(undefined)
+
+async function openWeighing(row: EntryRow) {
+  weighingPanel.value = true
+  weighingEntryId.value = Number(row.id)
+  weighingResult.value = null
+  weighingError.value = ''
+  selectedWitheringId.value = undefined
+  await loadWeighing()
+}
+
+async function loadWeighing() {
+  weighingError.value = ''
+  weighingResult.value = null
+  try {
+    weighingResult.value = await previewWeighing(weighingEntryId.value, selectedWitheringId.value)
+  } catch (err: any) {
+    weighingError.value = err.message || '称重来源读取失败'
+  }
+}
+
+async function pickWithering(entryId: number) {
+  selectedWitheringId.value = entryId
+  await loadWeighing()
+}
+
+async function confirmRecordFixing() {
+  if (!weighingResult.value?.ok) return
+  weighingError.value = ''
+  try {
+    const result = await recordFixing(
+      weighingEntryId.value,
+      `fixing-${weighingEntryId.value}-${Date.now()}`,
+      selectedWitheringId.value,
+    )
+    if (!result.ok) {
+      weighingResult.value = result
+      return
+    }
+    weighingPanel.value = false
+    await reload()
+  } catch (err: any) {
+    weighingError.value = err.message || '杀青办理失败'
+  }
+}
+
 onMounted(reload)
 </script>
 
@@ -371,5 +474,46 @@ onMounted(reload)
 .trace-link:hover, .upstream-link:hover {
   background: #27ae60;
   color: white !important;
+}
+
+.weighing-link {
+  color: #8e44ad !important;
+  margin-left: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 1px solid #8e44ad;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.weighing-link:hover {
+  background: #8e44ad;
+  color: white !important;
+}
+
+.weighing-panel {
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  background: #faf5ff;
+  border-radius: 6px;
+  border-left: 3px solid #8e44ad;
+}
+.weighing-panel h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #2c3e50;
+}
+.weighing-panel p {
+  margin: 4px 0;
+  font-size: 13px;
+  color: #34495e;
+}
+.withering-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.withering-candidates .btn {
+  align-self: flex-start;
 }
 </style>

@@ -26,23 +26,23 @@ def advance_batch(
     current_module: str = Query(...),
     current_entry_id: int = Query(...),
     request_id: str = Query(default=""),
+    withering_entry_id: int | None = Query(default=None),
     values: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """将指定批次从当前工序推进到下一道工序。"""
-    import json
-    from fastapi import Body, Request
-    try:
-        from fastapi import Body
-    except:
-        pass
+    """将指定批次从当前工序推进到下一道工序。
 
-    return _advance_impl(batch_no, current_module, current_entry_id, request_id, values)
+    ``withering_entry_id`` 用于同批多筐萎凋时指定杀青采用的实称记录。
+    """
+    return _advance_impl(batch_no, current_module, current_entry_id, request_id,
+                         values, withering_entry_id)
 
 
 def _advance_impl(batch_no: str, current_module: str, current_entry_id: int,
-                  request_id: str, values: dict[str, Any] | None) -> dict[str, Any]:
+                  request_id: str, values: dict[str, Any] | None,
+                  withering_entry_id: int | None = None) -> dict[str, Any]:
     entry, message = pipeline.advance_batch(
-        current_module, current_entry_id, batch_no, request_id, values)
+        current_module, current_entry_id, batch_no, request_id, values,
+        withering_entry_id=withering_entry_id)
     if entry is None:
         raise HTTPException(status_code=400, detail=message)
     return {"ok": True, "message": message, "entry": entry}

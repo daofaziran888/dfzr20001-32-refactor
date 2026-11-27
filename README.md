@@ -72,6 +72,12 @@ npm run dev
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
+- 血缘取数与重量口径统一走`backend/app/services/lineage.py`；杀青的上游称重经
+  `backend/app/services/weighing.py` 做一次一致读取（同一次办理读取该批前序的
+  萎凋记录和采摘量），来源缺失、未读全或读取期间被更正时不发布正式结果。
+- 同批多筐萎凋实称必须显式指定本次杀青用哪一条（预览/推进都支持
+  `withering_entry_id`），不会默认取列表第一筐；写入后的来源与称重版本可通过
+  `GET /api/fixing/{id}/weighing-source` 回查复核。
 - 每个模块仍保留独立`backend/app/services/<模块>.py`；纯前端保留
   `frontend/src/domain/<模块>.ts`，用于承载真实业务差异并维持36题位容量。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
